@@ -110,14 +110,14 @@ function home() {
   const s = summary(), q = load(LS.queue, []).length, bal = balances(s.all), up = upcoming();
   const noBudget = s.budget <= 0;
   $('#view').innerHTML = `
-    <div class="card rings-card">${ringsSVG([noBudget ? 0 : s.left / s.budget, s.allowance > 0 ? 1 - s.todaySpent / s.allowance : 0, s.saveRate / cfg.saveGoal])}
+    <div class="card rings-card" id="ringCard">${ringsSVG([noBudget ? 0 : s.left / s.budget, s.allowance > 0 ? 1 - s.todaySpent / s.allowance : 0, s.saveRate / cfg.saveGoal])}
       <div class="legend">
         <div class="c-green"><b>本月預算剩</b><span>${noBudget ? '未設定' : money(s.left)}</span></div>
         <div class="c-cyan"><b>今天還能花</b><span>${money(Math.max(0, s.allowance - s.todaySpent))}</span></div>
         <div style="color:#ffd60a"><b>本月存下</b><span>${Math.round(s.saveRate)}%</span><small> /${cfg.saveGoal}%</small></div>
       </div></div>
     ${cfg.demo ? '<div class="note">目前是範例資料。到「設定」接上你的試算表就會換成真的紀錄。</div>' : ''}
-    ${noBudget && !cfg.demo ? '<div class="note">還沒設定預算：到試算表「分類」工作表填「月預算」。</div>' : ''}
+    ${noBudget ? '<button class="note link" id="setBudget">還沒設定預算，點這裡設定 ›</button>' : ''}
     ${q ? `<div class="note">有 ${q} 筆還沒上傳（沒網路時先存在手機），連上網路會自動補傳。</div>` : ''}
     <div class="kpi"><div class="stat"><b>本月支出</b><span>${money(s.st.spend)}</span></div><div class="stat"><b>本月收入</b><span>${money(s.st.income)}</span></div></div>
     ${up.length ? `<div class="sec">即將扣款</div><div class="list">${up.map(u => `<div class="row"><div class="main"><div class="name">${esc(u.name)}</div>
@@ -127,7 +127,44 @@ function home() {
       <div class="meta">${esc(a.type || '')}</div></div><div class="amt ${bal[a.name] < 0 ? 'out' : ''}">${money(bal[a.name] || 0)}</div></div>`).join('') || '<div class="empty">試算表的「帳戶」還沒有帳戶</div>'}</div>
     <p class="empty">${data.at ? '資料更新於 ' + new Date(data.at).toLocaleString() : ''}</p>`;
   bindTx();
+  $('#ringCard').onclick = () => go(budgetForm);
+  if ($('#setBudget')) $('#setBudget').onclick = () => go(budgetForm);
   animateRings();
+}
+
+// 每個支出分類的月預算；存回試算表「分類」的「月預算」欄。
+function budgetForm() {
+  setHeader('每月預算', true);
+  $('#fab').classList.add('hidden');
+  const cats = categories().filter(c => c.kind === '支出');
+  const spent = monthStats(txs(), monthOf(today())).byCat;
+  if (!cats.length) { $('#view').innerHTML = '<div class="card">試算表「分類」還沒有支出分類。</div>'; return; }
+  $('#view').innerHTML = `<form id="b">
+    <div class="card"><b>每月總預算</b><span class="amt" id="bTotal" style="float:right"></span>
+      <div class="meta" style="margin-top:4px">填 0 表示這個分類不設預算。下面小字是這個月已經花的。</div></div>
+    <div class="list">${cats.map((c, i) => `<div class="row"><div class="thumb">${esc(c.icon)}</div><div class="main">
+      <div class="name">${esc(c.name)}</div><div class="meta">本月已花 ${money(spent[c.name] || 0)}</div></div>
+      <input class="bud" name="b${i}" type="number" inputmode="numeric" min="0" max="10000000" step="1" value="${c.budget || ''}" placeholder="0"></div>`).join('')}</div>
+    <button class="btn">儲存</button></form>`;
+  const total = () => { $('#bTotal').textContent = money(cats.reduce((s, c, i) => s + (Math.max(0, +$(`#b [name=b${i}]`).value) || 0), 0)); };
+  total();
+  $('#b').oninput = total;
+  $('#b').onsubmit = async ev => {
+    ev.preventDefault();
+    const budgets = cats.map((c, i) => ({ name: c.name, budget: Math.round(+$(`#b [name=b${i}]`).value || 0) }));
+    if (budgets.some(x => !(x.budget >= 0 && x.budget <= 1e7))) return toast('預算要在 0 到 10,000,000 之間');
+    const btn = $('#b .btn'); btn.disabled = true;
+    try {
+      if (cfg.demo) {
+        budgets.forEach(x => { const r = data.categories.find(c => String(c['分類名稱']).trim() === x.name); if (r) r['月預算'] = x.budget; });
+        save(LS.data, data);
+      } else { await api({ action: 'budget', budgets }); await refresh(true); }
+      toast('預算已更新'); back();
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message === 'unknown_action' ? '試算表的程式還是舊版，要更新部署' : e.message === 'unauthorized' ? '通行碼不對，請到設定檢查' : '沒存成功（要有網路）：' + e.message);
+    }
+  };
 }
 
 function canDelete(t) {
@@ -241,11 +278,12 @@ function stats(ym) {
     <div class="mnav"><button id="pm">‹</button><b>${ym.replace('-', ' 年 ')} 月</b><button id="nm"${isNow ? ' disabled' : ''}>›</button></div>
     <div class="kpi"><div class="stat"><b>支出</b><span>${money(cur.spend)}</span></div><div class="stat"><b>收入</b><span>${money(cur.income)}</span></div></div>
     <div class="card">${notes.map(n => `<div style="margin:4px 0">・${esc(n)}</div>`).join('')}</div>
-    <div class="sec">各分類</div><div class="list">${rows.map(r => `<div class="row"><div class="thumb">${esc(catIcon(r.n))}</div><div class="main">
+    <div class="sec">各分類 <button class="link" id="editB">改預算 ›</button></div><div class="list">${rows.map(r => `<div class="row"><div class="thumb">${esc(catIcon(r.n))}</div><div class="main">
       <div class="name">${esc(r.n)} <span class="amt" style="float:right">${money(r.v)}</span></div>
       <div class="meta">${r.b ? `預算 ${money(r.b)}` : '沒設預算'}${r.p ? `・上月 ${money(r.p)}` : ''}</div>
       ${r.b ? `<div class="bar"><i class="${r.v > r.b ? 'over' : ''}" style="width:${Math.min(100, r.v / r.b * 100)}%"></i></div>` : ''}</div></div>`).join('') || '<div class="empty">沒有資料</div>'}</div>
     <div class="sec">近 6 個月支出</div><div class="card"><div class="cols">${six.map(x => `<div><i style="height:${Math.round(x.v / max * 80)}px"></i>${+x.m.slice(5)}月</div>`).join('')}</div></div>`;
+  $('#editB').onclick = () => go(budgetForm);
   $('#pm').onclick = () => { stack[stack.length - 1] = [stats, [addMonth(ym, -1)]]; stats(addMonth(ym, -1)); };
   $('#nm').onclick = () => { if (!isNow) { stack[stack.length - 1] = [stats, [addMonth(ym, 1)]]; stats(addMonth(ym, 1)); } };
 }
@@ -258,8 +296,9 @@ function settings() {
     <label>通行碼</label><input name="token" type="password" value="${esc(cfg.token)}" autocomplete="off">
     <label>每月存錢目標（收入的 %）</label><input name="saveGoal" type="number" min="1" max="100" value="${cfg.saveGoal}">
     <button class="btn">儲存並重新整理</button>
+    <button type="button" class="btn sec2" id="budT">設定每月預算</button>
     <button type="button" class="btn sec2" id="demoT">${cfg.demo ? '關閉範例資料' : '用範例資料看看'}</button></form>
-    <p class="empty">通行碼只存在這支手機。帳戶、分類、預算、固定支出請直接在試算表改。<br>圓環：綠＝本月預算還剩多少、藍＝今天還能花多少（剩餘預算平均到剩下的天數）、黃＝本月存下收入的幾 %。</p>`;
+    <p class="empty">通行碼只存在這支手機。預算可以在 App 裡改（點首頁圓環）；帳戶、分類、固定支出請直接在試算表改。<br>圓環：綠＝本月預算還剩多少、藍＝今天還能花多少（剩餘預算平均到剩下的天數）、黃＝本月存下收入的幾 %。</p>`;
   $('#s').onsubmit = ev => {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(ev.target)), url = f.url.trim();
@@ -268,6 +307,7 @@ function settings() {
     if (url && cfg.token) cfg.demo = false;
     save(LS.cfg, cfg); stack = []; refresh();
   };
+  $('#budT').onclick = () => go(budgetForm);
   $('#demoT').onclick = () => { cfg.demo = !cfg.demo; save(LS.cfg, cfg); stack = []; refresh(); };
 }
 
@@ -310,7 +350,7 @@ async function refresh(quiet) {
   } catch (e) { toast(e.message === 'unauthorized' ? '通行碼不對，請到設定檢查' : e.message === 'no_sheet' ? '試算表還沒執行 setup' : '連不上，先顯示上次的資料'); }
 }
 
-function rerender() { const [fn, args] = stack[stack.length - 1] || [home, []]; if (fn !== addForm && fn !== settings) fn(...args); }
+function rerender() { const [fn, args] = stack[stack.length - 1] || [home, []]; if (fn !== addForm && fn !== settings && fn !== budgetForm) fn(...args); }
 let tt; function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); clearTimeout(tt); tt = setTimeout(() => t.classList.add('hidden'), 2500); }
 
 function demoData() {

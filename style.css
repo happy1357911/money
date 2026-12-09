@@ -75,3 +75,8 @@ input,select,textarea{width:100%;background:var(--card);color:var(--text);border
 .cols{display:flex;align-items:flex-end;gap:8px;height:110px;padding-top:8px}
 .cols div{flex:1;text-align:center;font-size:11px;color:var(--sub)}
 .cols div i{display:block;background:var(--cyan);border-radius:5px 5px 0 0;margin:0 auto 4px;width:70%}
+.link{background:none;border:0;color:var(--cyan);font:inherit;font-size:14px;cursor:pointer;padding:0}
+.sec .link{float:right}
+button.note.link{display:block;width:100%;text-align:left;background:#2a2410;color:#ffd60a;font-size:15px;padding:10px 12px}
+#ringCard{cursor:pointer}
+input.bud{width:110px;text-align:right;font-size:17px}
