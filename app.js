@@ -9,7 +9,23 @@ const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 const EMPTY = { tx: [], accounts: [], categories: [], recurring: [], at: 0 };
 
 let cfg = load(LS.cfg, { url: '', token: '', saveGoal: 20, demo: false });
-let data = load(LS.data, EMPTY);
+
+// 佇列與快取依「資料來源」分開（審查 P1）：範例模式不會吃掉真的待上傳紀錄；換試算表網址時，原本沒上傳的留在原來的帳本。
+const srcId = u => { let h = 7; for (const c of String(u || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
+const QK = () => LS.queue + '.' + (cfg.demo ? 'demo' : srcId(cfg.url));
+const DK = () => LS.data + '.' + (cfg.demo ? 'demo' : srcId(cfg.url));
+(function migrate() {  // 舊版只有一份佇列／快取：歸給目前設定的試算表
+  if (cfg.demo || !cfg.url) return;
+  for (const [old, k] of [[LS.queue, QK()], [LS.data, DK()]]) {
+    const v = localStorage.getItem(old);
+    if (v === null) continue;
+    if (localStorage.getItem(k) === null) localStorage.setItem(k, v);
+    localStorage.removeItem(old);
+  }
+})();
+let flushing = false;
+
+let data = load(DK(), EMPTY);
 let stack = [];
 
 // ---------- 工具 ----------
@@ -28,7 +44,7 @@ const accounts = () => data.accounts.map(a => ({ name: String(a['帳戶名稱'] 
 const categories = () => data.categories.map(c => ({ name: String(c['分類名稱'] || '').trim(), kind: c['收支'] === '收入' ? '收入' : '支出', icon: c['圖示'] || '•', budget: parseFloat(c['月預算']) || 0 })).filter(c => c.name);
 const catIcon = n => (categories().find(c => c.name === n) || {}).icon || '•';
 function txs() {
-  const q = load(LS.queue, []).map(r => ({ ...r, pending: true }));
+  const q = load(QK(), []).map(r => ({ ...r, pending: true }));
   return data.tx.map(r => ({
     date: normDate(r['日期']), type: r['類型'], amount: parseFloat(r['金額']) || 0, cat: String(r['分類'] || ''),
     acc: String(r['帳戶'] || ''), to: String(r['轉入帳戶'] || ''), note: String(r['備註'] || ''), id: String(r['紀錄ID'] || ''),
@@ -107,7 +123,7 @@ function home() {
     $('#demoBtn').onclick = () => { cfg.demo = true; save(LS.cfg, cfg); refresh(); };
     return;
   }
-  const s = summary(), q = load(LS.queue, []).length, bal = balances(s.all), up = upcoming();
+  const s = summary(), q = load(QK(), []).length, bal = balances(s.all), up = upcoming();
   const noBudget = s.budget <= 0;
   $('#view').innerHTML = `
     <div class="card rings-card" id="ringCard">${ringsSVG([noBudget ? 0 : s.left / s.budget, s.allowance > 0 ? 1 - s.todaySpent / s.allowance : 0, s.saveRate / cfg.saveGoal])}
@@ -157,7 +173,7 @@ function budgetForm() {
     try {
       if (cfg.demo) {
         budgets.forEach(x => { const r = data.categories.find(c => String(c['分類名稱']).trim() === x.name); if (r) r['月預算'] = x.budget; });
-        save(LS.data, data);
+        save(DK(), data);
       } else { await api({ action: 'budget', budgets }); await refresh(true); }
       toast('預算已更新'); back();
     } catch (e) {
@@ -195,8 +211,8 @@ function bindTx() {
 }
 
 async function removeTx(t) {
-  if (t.pending) { save(LS.queue, load(LS.queue, []).filter(x => x.qid !== t.qid)); toast('已刪除'); return rerender(); }
-  if (cfg.demo) { data.tx = data.tx.filter(x => x['紀錄ID'] !== t.id); save(LS.data, data); toast('已刪除'); return rerender(); }
+  if (t.pending) { save(QK(), load(QK(), []).filter(x => x.qid !== t.qid)); toast('已刪除'); return rerender(); }
+  if (cfg.demo) { data.tx = data.tx.filter(x => x['紀錄ID'] !== t.id); save(DK(), data); toast('已刪除'); return rerender(); }
   try { await api({ action: 'remove', id: t.id }); toast('已刪除'); await refresh(true); }
   catch (e) { toast(e.message === 'too_old' ? '超過 24 小時，請到試算表改' : '刪除失敗：' + e.message); }
 }
@@ -242,7 +258,7 @@ function addForm() {
 
 async function submit(rec) {
   rec.qid = Date.now() + Math.random();
-  const q = load(LS.queue, []); q.push(rec); save(LS.queue, q);
+  const q = load(QK(), []); q.push(rec); save(QK(), q);
   save(LS.last, { acc: rec.account });
   toast(`已記：${rec.type} ${money(rec.amount)}`);
   stack = []; go(home);
@@ -303,37 +319,47 @@ function settings() {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(ev.target)), url = f.url.trim();
     if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return toast('網址格式不對，要是 script.google.com/macros/s/…/exec');
+    const oldQ = load(QK(), []).length;
     cfg = { ...cfg, url, token: f.token.trim(), saveGoal: +f.saveGoal || 20 };
     if (url && cfg.token) cfg.demo = false;
+    data = load(DK(), EMPTY);
+    if (oldQ && load(QK(), []).length === 0) toast(`原本的試算表還有 ${oldQ} 筆沒上傳，改回原網址就會補傳`);
     save(LS.cfg, cfg); stack = []; refresh();
   };
   $('#budT').onclick = () => go(budgetForm);
-  $('#demoT').onclick = () => { cfg.demo = !cfg.demo; save(LS.cfg, cfg); stack = []; refresh(); };
+  $('#demoT').onclick = () => { cfg.demo = !cfg.demo; save(LS.cfg, cfg); data = load(DK(), EMPTY); stack = []; refresh(); };
 }
 
 // ---------- 連線 ----------
-async function api(body) {
-  const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: cfg.token }) });
+async function api(body, t = cfg) {  // t：指定送到哪個試算表（補傳時固定用開始那一刻的設定）
+  const r = await fetch(t.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: t.token }) });
   const j = await r.json();
   if (!j.ok) throw new Error(j.error || 'error');
   return j;
 }
 
 async function flush() {
-  if (cfg.demo) {
-    load(LS.queue, []).forEach(r => data.tx.push({ '日期': r.date, '類型': r.type, '金額': r.amount, '分類': r.category, '帳戶': r.account, '轉入帳戶': r.toAccount || '', '備註': r.note, '紀錄ID': String(r.qid).replace('.', '').slice(0, 10), '來源': '手動', '建立時間': new Date().toISOString() }));
-    save(LS.queue, []); save(LS.data, data); rerender(); return;
+  if (flushing) return;
+  flushing = true;
+  try { await flush_(); } finally { flushing = false; }
+}
+
+async function flush_() {
+  const qk = QK(), dk = DK(), tgt = { url: cfg.url, token: cfg.token }, demo = cfg.demo;
+  if (demo) {
+    load(qk, []).forEach(r => data.tx.push({ '日期': r.date, '類型': r.type, '金額': r.amount, '分類': r.category, '帳戶': r.account, '轉入帳戶': r.toAccount || '', '備註': r.note, '紀錄ID': String(r.qid).replace('.', '').slice(0, 10), '來源': '手動', '建立時間': new Date().toISOString() }));
+    save(qk, []); save(dk, data); rerender(); return;
   }
-  if (!cfg.url) return;
-  for (const rec of load(LS.queue, [])) {
-    try { await api({ action: 'add', record: rec }); } catch (e) {
+  if (!tgt.url) return;
+  for (const rec of load(qk, [])) {
+    try { await api({ action: 'add', record: rec, rid: 'q' + String(rec.qid).replace(/[^\d]/g, '') }, tgt); } catch (e) {
       if (e.message === 'unauthorized') { toast('通行碼不對，請到設定檢查'); return; }
-      if (e.message === 'invalid') { save(LS.queue, load(LS.queue, []).filter(x => x.qid !== rec.qid)); toast('有一筆資料不對（帳戶或分類不存在），已略過'); continue; }
+      if (e.message === 'invalid') { save(qk, load(qk, []).filter(x => x.qid !== rec.qid)); toast('有一筆資料不對（帳戶或分類不存在），已略過'); continue; }
       return; // 沒網路：留著下次補傳
     }
-    save(LS.queue, load(LS.queue, []).filter(x => x.qid !== rec.qid));
+    save(qk, load(qk, []).filter(x => x.qid !== rec.qid));
   }
-  await refresh(true);
+  if (QK() === qk) await refresh(true);  // 設定沒換才重新整理畫面
 }
 
 async function refresh(quiet) {
@@ -341,11 +367,15 @@ async function refresh(quiet) {
   if (data.demo) data = { ...EMPTY };
   rerender();
   if (!cfg.url || !cfg.token) return;
+  const rk = DK(), rt = { url: cfg.url, token: cfg.token };  // 這次更新固定用開始時的帳本
   try {
-    const j = await api({ action: 'data' });
+    let posted = 0;
+    try { posted = (await api({ action: 'settle' }, rt)).posted || 0; } catch (e) { if (e.message !== 'unknown_action') throw e; }
+    const j = await api({ action: 'data' }, rt);
+    if (DK() !== rk) return;  // 等待期間換了帳本：丟掉這次結果
     data = { tx: j.tx, accounts: j.accounts, categories: j.categories, recurring: j.recurring, at: Date.now() };
-    save(LS.data, data); rerender();
-    if (j.posted) toast(`已自動記入 ${j.posted} 筆固定支出`);
+    save(rk, data); rerender();
+    if (posted || j.posted) toast(`已自動記入 ${posted || j.posted} 筆固定支出`);
     else if (!quiet) toast('已更新');
   } catch (e) { toast(e.message === 'unauthorized' ? '通行碼不對，請到設定檢查' : e.message === 'no_sheet' ? '試算表還沒執行 setup' : '連不上，先顯示上次的資料'); }
 }
