@@ -1,6 +1,6 @@
 // 只快取 App 本身的 7 個檔（離線也打得開）；試算表資料不經過這裡。
 // 審查 P2（2026-12-10）：兩個 App 放在同一個網域，清舊版時只清自己（money-開頭）的快取；只存清單裡、而且成功取得的檔。
-const CACHE = 'money-v4';
+const CACHE = 'money-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 const SCOPE = new URL('./', self.location).pathname;
 const inShell = u => SHELL.some(f => new URL(f, self.location).pathname === u.pathname);

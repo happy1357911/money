@@ -14,6 +14,7 @@ let cfg = load(LS.cfg, { url: '', token: '', saveGoal: 20, demo: false });
 const srcId = u => { let h = 7; for (const c of String(u || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
 const QK = () => LS.queue + '.' + (cfg.demo ? 'demo' : srcId(cfg.url));
 const DK = () => LS.data + '.' + (cfg.demo ? 'demo' : srcId(cfg.url));
+const FK = () => QK() + '.failed';  // 試算表不收的紀錄：留在手機，看得到內容和原因
 (function migrate() {  // 舊版只有一份佇列／快取：歸給目前設定的試算表
   if (cfg.demo || !cfg.url) return;
   for (const [old, k] of [[LS.queue, QK()], [LS.data, DK()]]) {
@@ -23,7 +24,7 @@ const DK = () => LS.data + '.' + (cfg.demo ? 'demo' : srcId(cfg.url));
     localStorage.removeItem(old);
   }
 })();
-let flushing = false;
+let flushing = false, again = false;
 
 let data = load(DK(), EMPTY);
 let stack = [];
@@ -138,11 +139,13 @@ function home() {
     <div class="kpi"><div class="stat"><b>本月支出</b><span>${money(s.st.spend)}</span></div><div class="stat"><b>本月收入</b><span>${money(s.st.income)}</span></div></div>
     ${up.length ? `<div class="sec">即將扣款</div><div class="list">${up.map(u => `<div class="row"><div class="main"><div class="name">${esc(u.name)}</div>
       <div class="meta">${shortDate(u.date)}・${u.days === 0 ? '今天' : u.days + ' 天後'}</div></div><div class="amt out">${money(u.amount)}</div></div>`).join('')}</div>` : ''}
+    ${failedList(r => `${r.date}・${r.type} ${money(r.amount)}・${r.category || ''}・${r.account}${r.toAccount ? ' → ' + r.toAccount : ''}${r.note ? '・' + r.note : ''}`)}
     <div class="sec">最近</div>${txList(s.all.slice(0, 15), '還沒有紀錄，按右下角＋開始。')}
     <div class="sec">帳戶</div><div class="list">${accounts().map(a => `<div class="row"><div class="main"><div class="name">${esc(a.name)}</div>
       <div class="meta">${esc(a.type || '')}</div></div><div class="amt ${bal[a.name] < 0 ? 'out' : ''}">${money(bal[a.name] || 0)}</div></div>`).join('') || '<div class="empty">試算表的「帳戶」還沒有帳戶</div>'}</div>
     <p class="empty">${data.at ? '資料更新於 ' + new Date(data.at).toLocaleString() : ''}</p>`;
   bindTx();
+  bindFailed();
   $('#ringCard').onclick = () => go(budgetForm);
   if ($('#setBudget')) $('#setBudget').onclick = () => go(budgetForm);
   animateRings();
@@ -338,10 +341,31 @@ async function api(body, t = cfg) {  // t：指定送到哪個試算表（補傳
   return j;
 }
 
+// 試算表明確不收的那一筆：先存進「沒有上傳成功」，再移出待上傳，不會直接消失。
+function reject(qk, rec, why) {
+  const fk = qk + '.failed';
+  save(fk, load(fk, []).filter(x => x.qid !== rec.qid).concat({ ...rec, why }));
+  save(qk, load(qk, []).filter(x => x.qid !== rec.qid));
+}
+function failedList(describe) {
+  const list = load(FK(), []);
+  if (!list.length) return '';
+  return `<div class="sec">沒有上傳成功</div><div class="list">${list.map((r, i) => `<div class="row"><div class="main">
+    <div class="name" style="white-space:normal">${esc(describe(r))}</div><div class="meta" style="white-space:normal">${esc(r.why)}。修好後請重新記一次。</div></div>
+    <button class="del" data-failed="${i}">刪除</button></div>`).join('')}</div>`;
+}
+function bindFailed() {
+  document.querySelectorAll('[data-failed]').forEach(b => b.onclick = () => {
+    if (!confirm('刪除這筆沒有上傳成功的紀錄？刪掉就找不回來。')) return;
+    save(FK(), load(FK(), []).filter((_, i) => i !== +b.dataset.failed));
+    rerender();
+  });
+}
+
 async function flush() {
-  if (flushing) return;
+  if (flushing) { again = true; return; }  // 上傳中又有新的：這輪傳完接著傳
   flushing = true;
-  try { await flush_(); } finally { flushing = false; }
+  try { do { again = false; await flush_(); } while (again); } finally { flushing = false; }
 }
 
 async function flush_() {
@@ -354,7 +378,7 @@ async function flush_() {
   for (const rec of load(qk, [])) {
     try { await api({ action: 'add', record: rec, rid: 'q' + String(rec.qid).replace(/[^\d]/g, '') }, tgt); } catch (e) {
       if (e.message === 'unauthorized') { toast('通行碼不對，請到設定檢查'); return; }
-      if (e.message === 'invalid') { save(qk, load(qk, []).filter(x => x.qid !== rec.qid)); toast('有一筆資料不對（帳戶或分類不存在），已略過'); continue; }
+      if (e.message === 'invalid') { reject(qk, rec, '試算表不收這筆：帳戶、分類、金額或日期不對（可能改名或刪掉了）'); toast('有一筆沒有上傳成功，內容留在首頁'); rerender(); continue; }
       return; // 沒網路：留著下次補傳
     }
     save(qk, load(qk, []).filter(x => x.qid !== rec.qid));
